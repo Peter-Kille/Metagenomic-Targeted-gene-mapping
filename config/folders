@@ -1,0 +1,40 @@
+#!/bin/bash
+# Every folder the pipeline uses is named and created here, once
+
+moduledir="${pipedir}/modules"
+scriptdir="${moduledir}/scripts"
+outdir="${pipedir}/outdir/${NAME}"
+log="${workdir}/0-log"
+samples="${workdir}/samples.txt"            # written by step 1, one sample name per line
+
+qcdir="${workdir}/2A-rawqc"                 # step 2A
+trimdir="${workdir}/2B-trim"                # step 2B
+trimqc="${workdir}/2C-trimqc"               # step 2C
+containerdir="${pipedir}/singularities"     # step 3A
+dbdir="${workdir}/3-db"                     # step 3B, one folder per database
+mapdir="${workdir}/4-mapping"               # step 4,  <database>/<aligner>/<sample>.bam
+countdir="${workdir}/5-counts"              # step 5,  <database>/<aligner>/<sample>.*
+multiqcdir="${workdir}/7-multiqc"           # step X
+
+mkdir -p "${outdir}" "${log}" "${qcdir}" "${trimdir}" "${trimqc}" "${containerdir}/cache" \
+         "${dbdir}" "${mapdir}" "${countdir}" "${multiqcdir}"
+
+export pipedir moduledir scriptdir outdir log samples
+export qcdir trimdir trimqc containerdir dbdir mapdir countdir multiqcdir
+
+# Container files (step 3A puts them here)
+export amr_sif="${containerdir}/amrplusplus_4.0.0.sif"
+export kma_sif="${containerdir}/kma_1.7.2.sif"
+export APPTAINER_CACHEDIR="${containerdir}/cache"
+
+# Folders the containers may see
+export bind_folders="${pipedir},${workdir}"
+
+# Record how the pipeline was launched (appended, so repeated deploys keep a history)
+# (skipped inside the driver job, which re-runs the same command)
+if [[ -z "${PIPELINE_DRIVER}" ]]; then {
+    echo "# $(date '+%Y-%m-%d %H:%M:%S') user=${USER} host=$(hostname)"
+    echo "# cwd: $(pwd -P)"
+    echo "${CMDLINE}"
+    echo ""
+} >> "${log}/0_execution_commandline.txt"; fi

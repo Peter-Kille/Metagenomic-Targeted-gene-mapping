@@ -1,0 +1,6 @@
+raw_data/
+work/
+outdir/
+singularities/
+tools/AmrPlusPlus_SNP/
+__pycache__/

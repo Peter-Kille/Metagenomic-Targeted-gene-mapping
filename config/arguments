@@ -1,0 +1,238 @@
+#!/bin/bash
+# Options of the resistome / gene-count Slurm pipeline
+
+# Capture the command line exactly as typed (must be before getopt/set -- changes the positional parameters);
+# it is written to the log directory by config/folders
+CMDLINE="$(printf '%q ' "$0" "$@")"
+export CMDLINE
+
+
+# ---- Defaults ----
+NAME=""
+PART=""
+workdir="$(pwd)/work"
+rawdir="${pipedir}/raw_data"
+trimmed_input=""            # folder of reads that are already trimmed (skips the QC)
+genes=""                    # FASTA of genes of interest
+taxonomy=""                 # lineage of each sequence in that FASTA
+dbname=""                   # label for the gene set (default: name of the FASTA file)
+resistome="yes"             # yes = also map to MEGARes
+aligners="bwa kma"
+snp="auto"                  # auto = yes if the SNP tool is installed, otherwise no
+
+# Read filters, all 0 to 1. 0 = off, the same defaults as AMR++
+min_identity=0              # how well the aligned part of the read matches
+min_query_coverage=0        # how much of the read aligns
+min_gene_fraction=0         # how much of the gene is covered by reads
+min_mapq=0                  # mapping quality (use with bwa only, see README)
+
+# MEGARes files
+megares_fasta="${pipedir}/data/megares/megares_database_v4.00.fasta"
+megares_annotation="${pipedir}/data/megares/megares_annotations_v4.00.csv"
+megares_levels="type,class,mechanism,group"
+
+# SNP verification tool (Microbial-Ecology-Group version), cloned on the login node
+snp_tool_dir="${pipedir}/tools/AmrPlusPlus_SNP"
+
+# KMA options, as in AMR++ params.config: -1t1 gives each read pair to one gene
+kma_options="-1t1 -mem_mode"
+
+# Containers: <resources_dir>/containers/<name>.sif is used if it exists, otherwise step 3A downloads them
+resources_dir="/mnt/ecotox/GROUP-smbpk/resources"
+amr_image="docker://enriquedoster/amrplusplus:4.0.0"
+kma_image="docker://quay.io/biocontainers/kma:1.7.2--h118bc1c_0"
+
+# Driver: deploy.sh re-submits itself as a small Slurm job that submits and waits for each stage in turn
+driver_part="epyc_long"     # 1 CPU / 1 GB job; epyc_long allows 7 days (epyc/epyc_bigram cap at 3 days)
+driver_time="7-00:00:00"
+foreground="no"
+
+# Allowed partitions
+VALID_PART=("epyc" "epyc_long" "devel" "defq" "epyc_ssd" "epyc -w f02-14" "epyc_bigram" "epyc_bigram -w c1-11" "epyc_bigram -w c1-35")
+
+validate_partition() {
+  for valid in "${VALID_PART[@]}"; do
+    [[ "$1" == "$valid" ]] && return 0
+  done
+  return 1
+}
+
+fail() { echo "Error: $*" >&2; echo "Use --help for usage." >&2; exit 1; }
+
+print_help() {
+  cat <<HELP
+Usage: ./deploy.sh -n NAME -p PARTITION [-g genes.fasta -x taxonomy.tsv] [options]
+
+Required:
+  -n, --name                Run name - should be unique (letters, numbers, . _ -)
+  -p, --partition           Partition / hpc queue (epyc, epyc_bigram, ...; pin a node with e.g. "epyc_bigram -w c1-11")
+
+Reads (paired end, .fastq.gz):
+  -r, --reads DIR           Raw reads - default is the raw_data folder next to deploy.sh
+  -t, --trimmed DIR         Reads that are already trimmed (e.g. work/3B-trim of metagenomic_slurm); skips the QC
+  -w, --work DIR            Working folder - default is ./work
+
+Genes of interest:
+  -g, --genes FASTA         Nucleotide FASTA of the genes to count
+  -x, --taxonomy FILE       Lineage of each sequence in the FASTA (.tsv or .csv, see README)
+  -d, --dbname NAME         Label for this gene set in the outputs - default is the FASTA file name
+  -G, --genes-only          Do not map to MEGARes, only to the genes of interest
+
+Mapping and counting:
+  -a, --aligners LIST       "bwa kma" (default), bwa or kma
+  -i, --min-identity N      Minimum identity of the aligned part of a read, 0-1 - default 0 (off)
+  -q, --min-query-coverage N  Minimum fraction of the read that aligns, 0-1 - default 0 (off)
+  -f, --min-gene-fraction N Minimum fraction of a gene covered by reads, 0-1 - default 0 (off)
+  -m, --min-mapq N          Minimum mapping quality - default 0 (off)
+  -s, --snp auto|yes|no     SNP verification of MEGARes genes - default auto (yes if the tool is installed)
+
+Driver job:
+  -D, --driver-partition P  Partition of the driver job - default epyc_long (or use -D epyc -T 3-00:00:00)
+  -T, --driver-time T       Walltime of the driver job - default 7-00:00:00
+  -F, --foreground          Run the driver in this shell (use inside tmux/screen) instead of as a Slurm job
+  -h, --help                Show this help message
+HELP
+  exit 0
+}
+
+PARSED=$(getopt -o n:p:w:r:t:g:x:d:Ga:i:q:f:m:s:D:T:Fh \
+    --long name:,partition:,work:,reads:,trimmed:,genes:,taxonomy:,dbname:,genes-only,aligners:,min-identity:,min-query-coverage:,min-gene-fraction:,min-mapq:,snp:,driver-partition:,driver-time:,foreground,help \
+    -- "$@") || { echo "Failed to parse options. Use --help for usage." >&2; exit 1; }
+eval set -- "$PARSED"
+
+while true; do
+  case "$1" in
+    -n|--name) NAME="$2"; shift 2 ;;
+    -p|--partition) PART="$2"; shift 2 ;;
+    -w|--work) workdir="$2"; shift 2 ;;
+    -r|--reads) rawdir="$2"; shift 2 ;;
+    -t|--trimmed) trimmed_input="$2"; shift 2 ;;
+    -g|--genes) genes="$2"; shift 2 ;;
+    -x|--taxonomy) taxonomy="$2"; shift 2 ;;
+    -d|--dbname) dbname="$2"; shift 2 ;;
+    -G|--genes-only) resistome="no"; shift ;;
+    -a|--aligners) aligners="$2"; shift 2 ;;
+    -i|--min-identity) min_identity="$2"; shift 2 ;;
+    -q|--min-query-coverage) min_query_coverage="$2"; shift 2 ;;
+    -f|--min-gene-fraction) min_gene_fraction="$2"; shift 2 ;;
+    -m|--min-mapq) min_mapq="$2"; shift 2 ;;
+    -s|--snp) snp="$2"; shift 2 ;;
+    -D|--driver-partition) driver_part="$2"; shift 2 ;;
+    -T|--driver-time) driver_time="$2"; shift 2 ;;
+    -F|--foreground) foreground="yes"; shift ;;
+    -h|--help) print_help ;;
+    --) shift; break ;;
+    *) fail "unexpected option: $1" ;;
+  esac
+done
+[[ $# -gt 0 ]] && fail "unexpected argument '$1' (put quotes around values with spaces)"
+
+# ---- Validate on the login node, before anything is submitted ----
+[[ -n "$NAME" ]] || fail "--name is required - a unique run name."
+[[ "$NAME" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || fail "--name may only contain letters, numbers, . _ and -"
+[[ -n "$PART" ]] || fail "--partition is required - the partition / hpc queue."
+validate_partition "$PART" || fail "invalid partition '$PART'. Allowed: ${VALID_PART[*]}"
+
+for value in "$min_identity" "$min_query_coverage" "$min_gene_fraction"; do
+  [[ "$value" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || fail "filter value '$value' must be between 0 and 1 (e.g. 0.9)"
+done
+[[ "$min_mapq" =~ ^[0-9]+$ ]] || fail "--min-mapq must be a whole number"
+
+aligners="${aligners//,/ }"
+[[ -n "${aligners// /}" ]] || fail "--aligners is empty"
+for a in ${aligners}; do
+  [[ "$a" == "bwa" || "$a" == "kma" ]] || fail "unknown aligner '$a' (use bwa, kma or \"bwa kma\")"
+done
+[[ "$aligners" == *bwa*bwa* || "$aligners" == *kma*kma* ]] && fail "--aligners names the same aligner twice"
+
+# Turn a path into a full path, so it works on every node. Fails if it does not exist.
+full_path() { [[ -e "$1" ]] || fail "$2 not found: $1"; readlink -f "$1"; }
+
+if [[ -n "$trimmed_input" ]]; then
+  trimmed_input="$(full_path "$trimmed_input" "--trimmed folder")" || exit 1
+  compgen -G "${trimmed_input}/*_1.fastq.gz" > /dev/null || fail "no *_1.fastq.gz files in ${trimmed_input}"
+else
+  rawdir="$(full_path "$rawdir" "reads folder (use -r or -t)")" || exit 1
+  compgen -G "${rawdir}/*.f*q.gz" > /dev/null || fail "no .fastq.gz files in ${rawdir} (use -r or -t to point to the reads)"
+fi
+
+# Databases to map to: megares and/or the genes of interest
+db_list=""
+if [[ "$resistome" == "yes" ]]; then
+  megares_fasta="$(full_path "$megares_fasta" "MEGARes database")" || exit 1
+  megares_annotation="$(full_path "$megares_annotation" "MEGARes annotation")" || exit 1
+  db_list="megares"
+fi
+if [[ -n "$genes" ]]; then
+  [[ -n "$dbname" ]] || dbname="$(basename "$genes" | sed -E 's/\.gz$//; s/\.(fasta|fa|fna|ffn|fas)$//; s/[^A-Za-z0-9_-]/_/g')"
+  genes="$(full_path "$genes" "--genes file")" || exit 1
+  [[ "$dbname" =~ ^[A-Za-z0-9_-]+$ ]] || fail "--dbname may only contain letters, numbers, _ and -"
+  [[ "$dbname" != "megares" ]] || fail "--dbname megares is taken by the resistome database, choose another name"
+  db_list="${db_list:+${db_list} }${dbname}"
+  if [[ -n "$taxonomy" ]]; then
+    taxonomy="$(full_path "$taxonomy" "--taxonomy file")" || exit 1
+  else
+    echo "Note: no --taxonomy file, so ${dbname} is counted per gene only, not per taxon"
+  fi
+else
+  [[ -z "$taxonomy" ]] || fail "--taxonomy needs a --genes FASTA"
+  [[ -z "$dbname" ]] || fail "--dbname needs a --genes FASTA"
+  [[ "$resistome" == "yes" ]] || fail "--genes-only needs a --genes FASTA"
+fi
+
+# SNP verification needs the Microbial-Ecology-Group version of the tool (it knows OUTPUT_PREFIX)
+case "$snp" in auto|yes|no) ;; *) fail "--snp must be auto, yes or no" ;; esac
+if [[ "$resistome" == "no" ]]; then
+  snp="no"
+elif [[ "$snp" != "no" ]]; then
+  if grep -qs "OUTPUT_PREFIX" "${snp_tool_dir}/SNP_Verification.py"; then
+    snp="yes"
+  else
+    snp_help="the SNP tool is missing or an old version. Install it on the login node with:
+  git clone --depth 1 https://github.com/Microbial-Ecology-Group/AmrPlusPlus_SNP.git ${snp_tool_dir}
+  (delete that folder first if it holds an old version)"
+    [[ "$snp" == "yes" ]] && fail "$snp_help"
+    echo "WARNING: SNP verification is skipped, ${snp_help}"
+    snp="no"
+  fi
+fi
+
+mkdir -p "$workdir" && workdir="$(cd "$workdir" && pwd -P)" || fail "cannot create the work folder $workdir"
+for p in "$pipedir" "$workdir" "$rawdir" "$trimmed_input" "$genes" "$taxonomy"; do
+  [[ "$p" == *[[:space:],:]* ]] && fail "paths may not contain spaces, commas or colons: $p"
+done
+
+# How many jobs may be queued at once (MAX-SUBMIT of the partition, less a few to spare).
+# Every array task counts as one job.
+case "$PART" in
+  epyc_bigram*) submit_limit=95 ;;
+  epyc_long*)   submit_limit=15 ;;
+  *)            submit_limit=480 ;;
+esac
+
+# Options of the counting step
+count_options="--min-identity ${min_identity} --min-query-coverage ${min_query_coverage} --min-gene-fraction ${min_gene_fraction} --min-mapq ${min_mapq}"
+
+# Everything that decides what the databases contain (used by deploy.sh to notice changes)
+database_settings() {
+  echo "databases: ${db_list} | kma: ${kma_options}"
+  if [[ "$resistome" == "yes" ]]; then md5sum < "$megares_fasta"; md5sum < "$megares_annotation"; fi
+  if [[ -n "$genes" ]]; then md5sum < "$genes"; fi
+  if [[ -n "$taxonomy" ]]; then md5sum < "$taxonomy"; fi
+}
+
+echo "Run name (unique): ${NAME}"
+echo "Partition: ${PART}"
+echo "Working directory: ${workdir}"
+echo "Reads: ${trimmed_input:-${rawdir}}"
+echo "Databases: ${db_list}"
+echo "Genes of interest: ${genes:-none}"
+echo "Taxonomy: ${taxonomy:-none}"
+echo "Aligners: ${aligners}"
+echo "Filters: ${count_options}"
+echo "SNP verification: ${snp}"
+
+export NAME PART workdir rawdir trimmed_input genes taxonomy dbname db_list
+export aligners kma_options count_options snp snp_tool_dir
+export megares_fasta megares_annotation megares_levels
+export resources_dir amr_image kma_image

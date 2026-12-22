@@ -1,0 +1,29 @@
+#!/bin/bash
+# Software modules, checked here so a missing one is noticed before anything is submitted.
+# BWA, samtools, KMA and python come from the containers (step 3A), not from modules.
+
+need_module() {
+    module is-avail "$1" || { echo "Error: module $1 is not available, check config/programs" >&2; exit 1; }
+}
+
+# STEP 3 to 6: containers
+apptainer_module="Apptainer/1.5.1-GCCcore-14.3.0"
+need_module ${apptainer_module}
+export apptainer_module
+
+if [[ -z "${trimmed_input}" ]]; then
+    # STEP 2A & 2C: fastqc
+    fastqc_module="FastQC/0.12.1-Java-11"
+    need_module ${fastqc_module}
+    export fastqc_module
+
+    # STEP 2B: fastp
+    fastp_module="fastp/1.3.6-GCC-15.2.0"
+    need_module ${fastp_module}
+    export fastp_module
+
+    # STEP X: multiqc
+    multiqc_module="MultiQC/1.28-gfbf-2024a"
+    need_module ${multiqc_module}
+    export multiqc_module
+fi
