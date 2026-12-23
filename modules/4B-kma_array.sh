@@ -30,8 +30,10 @@ for db in ${db_list}; do
     mkdir -p "${out}"
 
     # KMA also writes <sample>.res (identity, coverage and depth per gene) and <sample>.fsa (consensus sequences)
+    # -sam 2096 writes only the reads that KMA accepted. Plain -sam also writes the alignments that KMA itself
+    # rejected (chance matches of about 20 bases), and those would then be counted as if they were real hits.
     kma_run kma -ipe "${R1}" "${R2}" -t_db "${dbdir}/${db}/${db}.kma" -o "${out}/${base}" \
-            -t ${SLURM_CPUS_PER_TASK} ${kma_options} -na -nf -sam \
+            -t ${SLURM_CPUS_PER_TASK} ${kma_options} -na -nf -sam 2096 \
         | gzip -c > "${out}/${base}.kma.sam.gz"
 
     # Give KMA's output the same layout as BWA's (see scripts/kma_sam_fix.py), then add the NM tag for the identity filter

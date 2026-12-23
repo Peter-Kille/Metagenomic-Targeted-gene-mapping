@@ -55,6 +55,27 @@ def check_aligner(bam, aligner):
         sys.exit("ERROR: the BAM in the %s folder was made by %s" % (aligner, ", ".join(made_by)))
 
 
+class ScoreFilter:
+    """The BAM without the alignments that score below min_score (their AS tag).
+
+    Both aligners give 1 point per matching base, so a score of 30 needs at least 30 matching bases.
+    BWA normally leaves out alignments below 30, but not if both reads of a pair have one. Without this
+    filter, pairs of which only about 20 bases match by chance are counted.
+    """
+    def __init__(self, bam, min_score):
+        self.bam, self.min_score, self.dropped = bam, min_score, 0
+
+    def get_reference_name(self, reference_id):
+        return self.bam.get_reference_name(reference_id)
+
+    def fetch(self, **options):
+        for read in self.bam.fetch(**options):
+            if not read.is_unmapped and read.has_tag("AS") and read.get_tag("AS") < self.min_score:
+                self.dropped += 1
+            else:
+                yield read
+
+
 def main():
     parser = argparse.ArgumentParser(description="Count read pairs per gene and per level.")
     parser.add_argument("--bam", required=True)
@@ -66,6 +87,7 @@ def main():
     parser.add_argument("--min-query-coverage", type=float, default=0)
     parser.add_argument("--min-gene-fraction", type=float, default=0)
     parser.add_argument("--min-mapq", type=int, default=0)
+    parser.add_argument("--min-score", type=int, default=0, help="minimum alignment score")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
@@ -79,10 +101,14 @@ def main():
     if args.aligner:
         check_aligner(bam, args.aligner)
     lengths = aa.get_reference_lengths(bam)
+    if args.min_score > 0:
+        bam = ScoreFilter(bam, args.min_score)
     result = aa.aggregate_per_read_and_alignment_counts(
         bam, min_mapq=args.min_mapq, min_query_coverage=args.min_query_coverage,
         cigar_aware_coverage=True, edge_aware_qcov=True, ref_lengths=lengths, min_identity=args.min_identity)
     per_read, covered = result[0], result[3]
+    if args.min_score > 0:
+        print("%d alignments left out with a score below %d" % (bam.dropped, args.min_score))
     breadth = aa.calculate_gene_fractions(covered, lengths)
     passing = aa.get_passing_genes(breadth, args.min_gene_fraction)
 

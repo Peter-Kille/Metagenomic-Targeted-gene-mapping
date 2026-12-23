@@ -94,15 +94,29 @@ The BAM files, and KMA's consensus sequences (`.fsa`), are in `work/4-mapping/<d
 
 - **A read pair counts once.** If its two reads hit different genes, both genes get a count, unless they are the same gene in name (`gene` column) or the same MEGARes group. Gene counts are identical to those of `alignment_analyzer.py` at the AMR++ default settings, except that a `gene` column can merge such pairs.
 - **Levels.** For a taxonomy, a pair counts once per taxon at each level. For MEGARes, levels are the sum of the gene counts, as is usual for AMR++.
-- **BWA or KMA?** For counts per gene or species, prefer KMA. The two differ in two ways, which are explained under [Why BWA counts more than KMA](#why-bwa-counts-more-than-kma).
-- **Filters are off by default**, as in AMR++. For your own genes, a good starting point is `-i 0.9 -q 0.8`: at least 90% identity over at least 80% of the read. `-f 0.5` also requires half of the gene to be covered.
+- **BWA or KMA?** For counts per gene or species, prefer KMA. See [How BWA and KMA differ](#how-bwa-and-kma-differ).
+- **Filters.** Alignments that score below 30 (about 30 matching bases) are never counted, unless you set `-S 0`. The other filters are off by default, as in AMR++. For your own genes, a good starting point is `-i 0.9 -q 0.8`: at least 90% identity over at least 80% of the read. `-f 0.5` also requires half of the gene to be covered.
 - **`-m` (mapping quality)** only makes sense with `-a bwa`, because KMA uses a different scale.
 
-### Why BWA counts more than KMA
+### How BWA and KMA differ
 
-KMA is the stricter of the two, so with the filters off BWA normally gives higher counts.
+**Chance matches are left out.** Both aligners can report pairs that have nothing to do with your genes and match them over only about 20 bases. With millions of reads and a few hundred GC-rich genes, these can outnumber the real hits:
 
-1. **BWA accepts more distant matches.** It reports any local match that scores high enough, and KMA drops reads that score below half of the maximum. This table shows how many of 3,000 simulated read pairs were counted, by how much the reads differ from the MEGARes gene they came from:
+- KMA's `-sam` output also lists alignments that KMA itself rejected. The pipeline uses `-sam 2096`, which writes only the accepted ones.
+- BWA leaves out alignments that score below 30, except when both reads of a pair have one. The counting therefore drops every alignment that scores below 30, for both aligners (`-S 30`; `-S 0` turns this off). AMR++ has no such filter.
+
+This is a test with 500,000 simulated read pairs per sample from five bacterial genomes, mapped to 1,160 geosmin synthase genes. The numbers are read pairs counted:
+
+| Sample | BWA before | KMA before | BWA now | KMA now |
+|---|---|---|---|---|
+| No geosmin gene in any genome | 0 | 26 | 0 | 0 |
+| With *Streptomyces coelicolor* | 519 | 111 | 54 | 45 |
+
+In the second sample 24 pairs come from the geosmin synthase gene itself, and both aligners find all 24. The others come from two related genes in the same genome.
+
+**What remains.** With the chance matches gone, BWA usually counts somewhat more than KMA:
+
+1. **BWA accepts more distant matches.** It reports any local match that scores high enough, and KMA drops alignments that score too low for their length. This table shows how many of 3,000 simulated read pairs were counted, by how much the reads differ from the MEGARes gene they came from (made before the score filter was added):
 
    | Difference from the gene | BWA | KMA | BWA with `-i 0.9 -q 0.8` | KMA with `-i 0.9 -q 0.8` |
    |---|---|---|---|---|

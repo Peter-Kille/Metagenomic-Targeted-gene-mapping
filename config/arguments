@@ -20,6 +20,9 @@ resistome="yes"             # yes = also map to MEGARes
 aligners="bwa kma"
 snp="auto"                  # auto = yes if the SNP tool is installed, otherwise no
 
+# Alignments that score lower are not counted, for both aligners. 30 is BWA's own limit; AMR++ has no such filter (0)
+min_score=30
+
 # Read filters, all 0 to 1. 0 = off, the same defaults as AMR++
 min_identity=0              # how well the aligned part of the read matches
 min_query_coverage=0        # how much of the read aligns
@@ -80,6 +83,7 @@ Genes of interest:
 
 Mapping and counting:
   -a, --aligners LIST       "bwa kma" (default), bwa or kma
+  -S, --min-score N         Minimum alignment score, about the number of matching bases - default 30 (0 = off)
   -i, --min-identity N      Minimum identity of the aligned part of a read, 0-1 - default 0 (off)
   -q, --min-query-coverage N  Minimum fraction of the read that aligns, 0-1 - default 0 (off)
   -f, --min-gene-fraction N Minimum fraction of a gene covered by reads, 0-1 - default 0 (off)
@@ -95,8 +99,8 @@ HELP
   exit 0
 }
 
-PARSED=$(getopt -o n:p:w:r:t:g:x:d:Ga:i:q:f:m:s:D:T:Fh \
-    --long name:,partition:,work:,reads:,trimmed:,genes:,taxonomy:,dbname:,genes-only,aligners:,min-identity:,min-query-coverage:,min-gene-fraction:,min-mapq:,snp:,driver-partition:,driver-time:,foreground,help \
+PARSED=$(getopt -o n:p:w:r:t:g:x:d:Ga:S:i:q:f:m:s:D:T:Fh \
+    --long name:,partition:,work:,reads:,trimmed:,genes:,taxonomy:,dbname:,genes-only,aligners:,min-score:,min-identity:,min-query-coverage:,min-gene-fraction:,min-mapq:,snp:,driver-partition:,driver-time:,foreground,help \
     -- "$@") || { echo "Failed to parse options. Use --help for usage." >&2; exit 1; }
 eval set -- "$PARSED"
 
@@ -112,6 +116,7 @@ while true; do
     -d|--dbname) dbname="$2"; shift 2 ;;
     -G|--genes-only) resistome="no"; shift ;;
     -a|--aligners) aligners="$2"; shift 2 ;;
+    -S|--min-score) min_score="$2"; shift 2 ;;
     -i|--min-identity) min_identity="$2"; shift 2 ;;
     -q|--min-query-coverage) min_query_coverage="$2"; shift 2 ;;
     -f|--min-gene-fraction) min_gene_fraction="$2"; shift 2 ;;
@@ -136,6 +141,7 @@ validate_partition "$PART" || fail "invalid partition '$PART'. Allowed: ${VALID_
 for value in "$min_identity" "$min_query_coverage" "$min_gene_fraction"; do
   [[ "$value" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || fail "filter value '$value' must be between 0 and 1 (e.g. 0.9)"
 done
+[[ "$min_score" =~ ^[0-9]+$ ]] || fail "--min-score must be a whole number"
 [[ "$min_mapq" =~ ^[0-9]+$ ]] || fail "--min-mapq must be a whole number"
 
 aligners="${aligners//,/ }"
@@ -211,7 +217,7 @@ case "$PART" in
 esac
 
 # Options of the counting step
-count_options="--min-identity ${min_identity} --min-query-coverage ${min_query_coverage} --min-gene-fraction ${min_gene_fraction} --min-mapq ${min_mapq}"
+count_options="--min-identity ${min_identity} --min-query-coverage ${min_query_coverage} --min-gene-fraction ${min_gene_fraction} --min-mapq ${min_mapq} --min-score ${min_score}"
 
 # Everything that decides what the databases contain (used by deploy.sh to notice changes)
 database_settings() {
