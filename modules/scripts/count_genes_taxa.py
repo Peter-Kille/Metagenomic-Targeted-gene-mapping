@@ -46,10 +46,20 @@ def best_gene(entries_per_gene):
     return min((-max(e[2] for e in entries), gene) for gene, entries in entries_per_gene.items())
 
 
+def check_aligner(bam, aligner):
+    """Stop if the BAM was made by another aligner than the folder it is in says."""
+    programs = [line.get("PN", line.get("ID", "")).lower() for line in bam.header.to_dict().get("PG", [])]
+    made_by = [name for name in ("bwa", "kma") if name in programs]
+    print("BAM made by: %s (expected %s)" % (", ".join(made_by) or "not recorded", aligner))
+    if made_by and made_by != [aligner]:
+        sys.exit("ERROR: the BAM in the %s folder was made by %s" % (aligner, ", ".join(made_by)))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Count read pairs per gene and per level.")
     parser.add_argument("--bam", required=True)
     parser.add_argument("--annotation", required=True)
+    parser.add_argument("--aligner", choices=["bwa", "kma"], help="stop if the BAM was not made by this aligner")
     parser.add_argument("--analyzer-dir", required=True, help="folder with alignment_analyzer.py")
     parser.add_argument("--level-counting", choices=["sum", "fragment"], default="fragment")
     parser.add_argument("--min-identity", type=float, default=0)
@@ -66,6 +76,8 @@ def main():
     group_column = "group" if "group" in levels else "gene"
 
     bam = aa.open_alignment(args.bam)
+    if args.aligner:
+        check_aligner(bam, args.aligner)
     lengths = aa.get_reference_lengths(bam)
     result = aa.aggregate_per_read_and_alignment_counts(
         bam, min_mapq=args.min_mapq, min_query_coverage=args.min_query_coverage,

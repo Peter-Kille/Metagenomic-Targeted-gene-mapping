@@ -32,7 +32,7 @@ for db in ${db_list}; do
         mkdir -p "${out}"
         # Writes <sample>.genes.tsv, <sample>.levels.tsv and <sample>.coverage.tsv
         amr python3 "${scriptdir}/count_genes_taxa.py" \
-            --bam "${mapdir}/${db}/${aligner}/${base}.bam" \
+            --bam "${mapdir}/${db}/${aligner}/${base}.bam" --aligner ${aligner} \
             --annotation "${dbdir}/${db}/${db}.annotation.tsv" \
             --analyzer-dir "${scriptdir}" \
             --level-counting ${level_counting} ${count_options} \

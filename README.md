@@ -77,6 +77,8 @@ In `outdir/<run>/<database>/`, where the database is `megares` or the name of yo
 | `*_bwa_gene_counts.tsv`, `*_kma_gene_counts.tsv` | Read pairs per gene, with gene length and lineage |
 | `*_<level>_counts.tsv` | Read pairs per level: `type` to `group` for MEGARes, `domain` to `species` for a taxonomy |
 | `*_genename_counts.tsv` | Read pairs per gene name (if the taxonomy file has a `gene` column) |
+| `*_genus_frequency.tsv` | Reads per genus over all samples, added up from the coverage files, with the number of samples and genes in which each genus was found |
+| `*_genus_frequency_percent.tsv` | The same, as a percentage of the reads each sample has on this database |
 | `*_gene_breadth.tsv` | Fraction of each gene covered by reads |
 | `*_SNPconfirmed_*` | MEGARes counts after SNP verification |
 | `*_analytic_matrix.csv` | Gene counts in the format of the AMR++ Nextflow pipeline |
@@ -84,21 +86,43 @@ In `outdir/<run>/<database>/`, where the database is `megares` or the name of yo
 | `*_mapping_summary.tsv` | Read pairs after trimming, read pairs counted, genes found. Use it to normalise |
 | `kma_res/` | KMA's own table per sample: identity, coverage and depth per gene |
 
+The frequency tables count single reads, so they are up to twice the read pairs in `*_genus_counts.tsv`. They are made when the taxonomy has a `genus` level, so not for MEGARes.
+
 The BAM files, and KMA's consensus sequences (`.fsa`), are in `work/4-mapping/<database>/<aligner>/`.
 
 ## How reads are counted
 
 - **A read pair counts once.** If its two reads hit different genes, both genes get a count, unless they are the same gene in name (`gene` column) or the same MEGARes group. Gene counts are identical to those of `alignment_analyzer.py` at the AMR++ default settings, except that a `gene` column can merge such pairs.
 - **Levels.** For a taxonomy, a pair counts once per taxon at each level. For MEGARes, levels are the sum of the gene counts, as is usual for AMR++.
-- **BWA or KMA?** When a read fits several near-identical genes equally well, BWA picks one at random and KMA picks the gene best supported by all reads. BWA therefore finds many more genes, most with few reads, while the totals and the higher levels agree. For counts per gene or species, prefer KMA. If you use BWA for them, look at `reads_mapq0` in `work/5-counts/<database>/bwa/<sample>.coverage.tsv`: the reads that BWA could not place uniquely.
+- **BWA or KMA?** For counts per gene or species, prefer KMA. The two differ in two ways, which are explained under [Why BWA counts more than KMA](#why-bwa-counts-more-than-kma).
 - **Filters are off by default**, as in AMR++. For your own genes, a good starting point is `-i 0.9 -q 0.8`: at least 90% identity over at least 80% of the read. `-f 0.5` also requires half of the gene to be covered.
 - **`-m` (mapping quality)** only makes sense with `-a bwa`, because KMA uses a different scale.
+
+### Why BWA counts more than KMA
+
+KMA is the stricter of the two, so with the filters off BWA normally gives higher counts.
+
+1. **BWA accepts more distant matches.** It reports any local match that scores high enough, and KMA drops reads that score below half of the maximum. This table shows how many of 3,000 simulated read pairs were counted, by how much the reads differ from the MEGARes gene they came from:
+
+   | Difference from the gene | BWA | KMA | BWA with `-i 0.9 -q 0.8` | KMA with `-i 0.9 -q 0.8` |
+   |---|---|---|---|---|
+   | 0% | 3000 | 2996 | 3000 | 2996 |
+   | 5% | 3000 | 2900 | 3000 | 2900 |
+   | 10% | 2995 | 2650 | 2640 | 2102 |
+   | 15% | 2687 | 1783 | 591 | 246 |
+   | 20% | 1388 | 765 | 18 | 3 |
+   | 25% | 342 | 202 | 0 | 0 |
+
+   Most genes in an environmental sample are relatives of the database genes, not exact copies, so the difference can be large. Both aligners also count reads of which only 35 to 75 bases match, unless `-q` is set.
+2. **BWA spreads reads over similar genes.** When a read fits several genes equally well, BWA picks one at random and KMA picks the gene best supported by all reads. BWA therefore finds many more genes, most with few reads. The column `reads_mapq0` in `work/5-counts/<database>/bwa/<sample>.coverage.tsv` counts the reads that BWA could not place uniquely.
+
+Step 5A checks in every BAM file which aligner made it, and stops if it is in the wrong folder.
 
 ## Changing something and running again
 
 Give the same command with the new setting. The driver compares the samples, databases, filters and aligners with the last run in the same work folder, and repeats only the stages that depend on what changed. New filters, for example, only repeat the counting. For a second gene set, either rerun with the new `-g`/`-x`, or keep both by using a new `-n` and `-w` with `-t work/2B-trim`, which skips the QC.
 
-If you edit a module script, delete its marker (`rm work/.done_<stage>`) and those of the stages after it.
+If you edit a module script, or update the pipeline with `git pull`, delete the marker of the changed stage (`rm work/.done_<stage>`) and those of the stages after it.
 
 ## Set-up notes
 

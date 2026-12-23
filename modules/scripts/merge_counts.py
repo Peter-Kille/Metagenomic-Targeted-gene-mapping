@@ -6,6 +6,9 @@ For each aligner (PREFIX is given with --output):
   PREFIX_<aligner>_gene_counts.tsv       read pairs per gene, with length and lineage
   PREFIX_<aligner>_<level>_counts.tsv    read pairs per level (class, mechanism, ... or phylum, ... species)
   PREFIX_<aligner>_gene_breadth.tsv      fraction of each gene covered by reads
+  PREFIX_<aligner>_genus_frequency.tsv   reads per genus, added up from the coverage files, with the number of
+                                         samples and genes in which the genus was found
+  PREFIX_<aligner>_genus_frequency_percent.tsv   the same as a percentage of each sample's reads
   PREFIX_<aligner>_analytic_matrix.csv   gene counts in the format of the AMR++ Nextflow pipeline
   PREFIX_<aligner>_SNPconfirmed_*        the same after SNP verification (with --snp)
 And for the database:
@@ -58,6 +61,33 @@ def write_counts(prefix, samples, annotation, columns, levels, genes, by_level):
                     {n: n.split(SEPARATOR) for n in names}, samples, by_level[level])
 
 
+def write_frequency(prefix, samples, annotation, levels, level, reads):
+    """Reads per genus (or another level) over all samples. reads: {sample: {gene: reads}} from the coverage files."""
+    counts = {s: Counter() for s in samples}
+    genes = {}
+    for s in samples:
+        for gene, n in reads[s].items():
+            name = level_name(annotation[gene], levels, level)
+            counts[s][name] += n
+            genes.setdefault(name, set()).add(gene)
+
+    totals = {s: sum(counts[s].values()) for s in samples}
+    percent = {s: {name: 100.0 * n / totals[s] for name, n in counts[s].items()} for s in samples}
+    all_reads = sum(totals.values())
+    first = levels[:levels.index(level) + 1] + ["samples_found", "genes_found"]
+    order = sorted(genes, key=lambda name: (-sum(counts[s][name] for s in samples), name))
+    with open("%s_%s_frequency.tsv" % (prefix, level), "w") as out, \
+            open("%s_%s_frequency_percent.tsv" % (prefix, level), "w") as out_percent:
+        out.write("\t".join(first + ["total_reads"] + samples) + "\n")
+        out_percent.write("\t".join(first + ["percent_of_all_reads"] + samples) + "\n")
+        for name in order:
+            total = sum(counts[s][name] for s in samples)
+            start = name.split(SEPARATOR) + [str(sum(counts[s][name] > 0 for s in samples)), str(len(genes[name]))]
+            out.write("\t".join(start + [str(total)] + [str(counts[s][name]) for s in samples]) + "\n")
+            out_percent.write("\t".join(start + ["%.4f" % (100.0 * total / all_reads)]
+                                        + ["%.4f" % percent[s].get(name, 0) for s in samples]) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Combine per-sample counts into tables.")
     parser.add_argument("--samples", required=True, help="file with one sample name per line")
@@ -65,6 +95,7 @@ def main():
     parser.add_argument("--counts", required=True, help="folder with <aligner>/<sample>.genes.tsv and so on")
     parser.add_argument("--pairs-dir", required=True, help="folder with <sample>.pairs")
     parser.add_argument("--annotation", required=True)
+    parser.add_argument("--frequency-level", default="genus", help="level of the frequency table")
     parser.add_argument("--snp", action="store_true", help="also combine the SNP-verified counts")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
@@ -79,12 +110,14 @@ def main():
     for aligner in args.aligners:
         folder = os.path.join(args.counts, aligner)
         prefix = "%s_%s" % (args.output, aligner)
-        genes, breadth, fragments = {}, {}, {}
+        genes, breadth, reads, fragments = {}, {}, {}, {}
         by_level = {level: {s: {} for s in samples} for level in all_levels}
         for s in samples:
             path = os.path.join(folder, s)
             genes[s] = {gene: int(n) for gene, n in read_rows(path + ".genes.tsv")}
-            breadth[s] = {row[0]: row[3] for row in read_rows(path + ".coverage.tsv")}
+            coverage = list(read_rows(path + ".coverage.tsv"))
+            breadth[s] = {row[0]: row[3] for row in coverage}
+            reads[s] = {row[0]: int(row[4]) for row in coverage}
             for level, name, n in read_rows(path + ".levels.tsv"):
                 if level == "fragments":
                     fragments[s] = int(n)
@@ -96,6 +129,8 @@ def main():
             summary.append([s, aligner, str(pairs), str(fragments[s]), "%.4f" % percent, str(len(genes[s]))])
 
         write_counts(prefix, samples, annotation, columns, levels, genes, by_level)
+        if args.frequency_level in levels:
+            write_frequency(prefix, samples, annotation, levels, args.frequency_level, reads)
         with open(prefix + "_gene_breadth.tsv", "w") as out:
             out.write("\t".join(["gene_id"] + samples) + "\n")
             for g in sorted(set(g for s in samples for g in breadth[s])):

@@ -110,6 +110,11 @@ redo_if_changed counting "${count_options}" \
 redo_if_changed aligners "${aligners}, snp ${snp}, run ${NAME}" \
     3A-containers 3B-prepare_db 5A-count_array 5B-snp_array 6-merge X-multiqc
 
+# The containers are kept outside the work folder, so check that they are still there
+if [[ ! -s "${amr_sif}" || ( "${aligners}" == *kma* && ! -s "${kma_sif}" ) ]]; then
+    rm -f "${workdir:?}/.done_3A-containers"
+fi
+
 # Steps 2 and 3: QC/trimming and the databases do not depend on each other, so they run CONCURRENTLY.
 # Mapping (step 4) only starts if every one of them succeeded.
 prep_pids=()
