@@ -90,6 +90,13 @@ Mapping and counting:
   -m, --min-mapq N          Minimum mapping quality - default 0 (off)
   -s, --snp auto|yes|no     SNP verification of MEGARes genes - default auto (yes if the tool is installed)
 
+Recommended for your own genes, above all with BWA:  -i 0.8 -q 0.5
+  Counts only reads that match at 80% identity or more over at least half of their length. Without this, BWA also
+  counts reads that match only a short repeat in a gene. The filters work on the counting, not the mapping, and
+  apply to both aligners and to MEGARes. To add them to a finished run, give the same command with these options:
+  only the counting and the tables are repeated.
+  Example: ./deploy.sh -n run1 -p epyc -G -g genes.fasta -x taxonomy.tsv -i 0.8 -q 0.5
+
 Driver job:
   -D, --driver-partition P  Partition of the driver job - default epyc_long (or use -D epyc -T 3-00:00:00)
   -T, --driver-time T       Walltime of the driver job - default 7-00:00:00

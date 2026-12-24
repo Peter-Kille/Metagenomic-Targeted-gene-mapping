@@ -35,14 +35,29 @@ git clone --depth 1 https://github.com/Microbial-Ecology-Group/AmrPlusPlus_SNP.g
 # resistome only, raw reads in ./raw_data
 ./deploy.sh -n run1 -p epyc
 
-# resistome and your own genes, from reads that metagenomic_slurm has already trimmed
-./deploy.sh -n run1 -p epyc -t /path/to/metagenomic_slurm/work/3B-trim -g genes.fasta -x taxonomy.tsv
+# resistome and your own genes, with the recommended filters, from reads that metagenomic_slurm has already trimmed
+./deploy.sh -n run1 -p epyc -t /path/to/metagenomic_slurm/work/3B-trim -g genes.fasta -x taxonomy.tsv -i 0.8 -q 0.5
 
-# only your own genes, with stricter filters
+# only your own genes, counting close matches only
 ./deploy.sh -n run2 -p epyc -w work_run2 -t /path/to/trimmed -G -g genes.fasta -x taxonomy.tsv -i 0.9 -q 0.8
 ```
 
 Follow a run with `tail -f work/0-log/0_driver_<jobid>.out`. If a stage fails, fix the cause and give the same command again: finished stages are skipped. `./deploy.sh -h` lists all options.
+
+## Recommended settings
+
+**Add `-i 0.8 -q 0.5` when you map to your own genes.** The filters are off unless you give them.
+
+| Option | Meaning |
+|---|---|
+| `-i 0.8` | the aligned part of the read is at least 80% identical to the gene |
+| `-q 0.5` | at least half of the read aligns to the gene |
+
+BWA needs these most. Without them it also counts reads that match only a short repeat in a gene. In a soil test with geoA genes, BWA counted 160 to 267 read pairs per sample without the filters and 0 to 10 with them, close to KMA (1 to 6).
+
+They are not mapping settings: BWA and KMA map as before, and the filters decide which alignments are counted. They apply to both aligners, and to MEGARes as well if you map to it in the same run. You can add them to a finished run: give the same command with the filters, and only the counting and the tables are repeated.
+
+See [How BWA and KMA differ](#how-bwa-and-kma-differ) for the tests behind this.
 
 ## Your own genes
 
@@ -95,7 +110,7 @@ The BAM files, and KMA's consensus sequences (`.fsa`), are in `work/4-mapping/<d
 - **A read pair counts once.** If its two reads hit different genes, both genes get a count, unless they are the same gene in name (`gene` column) or the same MEGARes group. Gene counts are identical to those of `alignment_analyzer.py` at the AMR++ default settings, except that a `gene` column can merge such pairs.
 - **Levels.** For a taxonomy, a pair counts once per taxon at each level. For MEGARes, levels are the sum of the gene counts, as is usual for AMR++.
 - **BWA or KMA?** For counts per gene or species, prefer KMA. See [How BWA and KMA differ](#how-bwa-and-kma-differ).
-- **Filters.** Alignments that score below 30 (about 30 matching bases) are never counted, unless you set `-S 0`. The other filters are off by default, as in AMR++. For your own genes, use at least `-i 0.8 -q 0.5` (80% identity over half of the read), especially with BWA. `-i 0.9 -q 0.8` keeps only close matches. `-f 0.5` also requires half of the gene to be covered.
+- **Filters.** Alignments that score below 30 (about 30 matching bases) are never counted, unless you set `-S 0`. The other filters are off by default, as in AMR++. For your own genes, use at least `-i 0.8 -q 0.5` (see [Recommended settings](#recommended-settings)). `-i 0.9 -q 0.8` keeps only close matches. `-f 0.5` also requires half of the gene to be covered.
 - **`-m` (mapping quality)** only makes sense with `-a bwa`, because KMA uses a different scale.
 
 ### How BWA and KMA differ
