@@ -27,9 +27,17 @@ for db in ${db_list}; do
     # For a taxonomy the pair counts once per taxon.
     if [[ "$db" == "megares" ]]; then level_counting="sum"; else level_counting="fragment"; fi
 
-    for aligner in ${aligners}; do
+    for aligner in $(aligners_for "$db"); do
         out="${countdir}/${db}/${aligner}"
         mkdir -p "${out}"
+        if [[ "$aligner" == "diamond" ]]; then
+            # The same tables, and <sample>.kinds.tsv: read pairs of the genes, the look-alikes and rpoB
+            amr python3 "${scriptdir}/count_diamond.py" \
+                --hits "${mapdir}/${db}/diamond/${base}_1.tsv.gz" "${mapdir}/${db}/diamond/${base}_2.tsv.gz" \
+                --annotation "${dbdir}/${db}/${db}.annotation.tsv" \
+                ${diamond_count_options} --output "${out}/${base}"
+            continue
+        fi
         # Writes <sample>.genes.tsv, <sample>.levels.tsv and <sample>.coverage.tsv
         amr python3 "${scriptdir}/count_genes_taxa.py" \
             --bam "${mapdir}/${db}/${aligner}/${base}.bam" --aligner ${aligner} \

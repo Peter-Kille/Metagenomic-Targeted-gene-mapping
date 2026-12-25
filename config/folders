@@ -25,6 +25,7 @@ export qcdir trimdir trimqc containerdir dbdir mapdir countdir multiqcdir
 # Container files (step 3A puts them here)
 export amr_sif="${containerdir}/amrplusplus_4.0.0.sif"
 export kma_sif="${containerdir}/kma_1.7.2.sif"
+export diamond_sif="${containerdir}/diamond_2.2.9.sif"
 export APPTAINER_CACHEDIR="${containerdir}/cache"
 
 # Folders the containers may see

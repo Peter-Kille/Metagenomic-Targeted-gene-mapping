@@ -102,16 +102,22 @@ fi
 
 # Which stages have to be repeated if something changed since the last run in this work folder?
 redo_if_changed samples "${trimmed_input:-${rawdir}} $(cat "${samples}")" \
-    2A-fastqc_array 2B-fastp_array 2C-fastqc-trim 2D-link_trimmed_array 4A-bwa_array 4B-kma_array 5A-count_array 5B-snp_array 6-merge X-multiqc
+    2A-fastqc_array 2B-fastp_array 2C-fastqc-trim 2D-link_trimmed_array 4A-bwa_array 4B-kma_array 4C-diamond_array 5A-count_array 5B-snp_array 6-merge X-multiqc
 redo_if_changed databases "$(database_settings)" \
-    3B-prepare_db 4A-bwa_array 4B-kma_array 5A-count_array 5B-snp_array 6-merge
+    3B-prepare_db 3C-prepare_proteins 4A-bwa_array 4B-kma_array 5A-count_array 5B-snp_array 6-merge
 redo_if_changed counting "${count_options}" \
     5A-count_array 5B-snp_array 6-merge
+if [[ "${aligners}" == *diamond* ]]; then
+    redo_if_changed proteins "$(protein_settings)" \
+        3C-prepare_proteins 4C-diamond_array 5A-count_array 6-merge
+    redo_if_changed diamond_counting "${diamond_count_options}" \
+        5A-count_array 6-merge
+fi
 redo_if_changed aligners "${aligners}, snp ${snp}, run ${NAME}" \
     3A-containers 3B-prepare_db 5A-count_array 5B-snp_array 6-merge X-multiqc
 
 # The containers are kept outside the work folder, so check that they are still there
-if [[ ! -s "${amr_sif}" || ( "${aligners}" == *kma* && ! -s "${kma_sif}" ) ]]; then
+if [[ ! -s "${amr_sif}" || ( "${aligners}" == *kma* && ! -s "${kma_sif}" ) || ( "${aligners}" == *diamond* && ! -s "${diamond_sif}" ) ]]; then
     rm -f "${workdir:?}/.done_3A-containers"
 fi
 
@@ -133,6 +139,9 @@ prep_pids+=($!)
 (
 run 3A-containers "${moduledir}/3A-containers.sh"
 run 3B-prepare_db "${moduledir}/3B-prepare_db.sh"
+if [[ "${aligners}" == *diamond* ]]; then
+    run 3C-prepare_proteins "${moduledir}/3C-prepare_proteins.sh"
+fi
 ) &
 prep_pids+=($!)
 
@@ -145,21 +154,24 @@ if [[ "$prep_failed" -ne 0 ]]; then
     exit 1
 fi
 
-# Step 4: map the trimmed reads to every database, with BWA and KMA side by side
+# Step 4: map the trimmed reads to every database, with the aligners side by side
 # INPUT: trimdir, dbdir   WORK: mapdir/<database>/<aligner>/<sample>.bam
-# Every array task counts towards the partition's submit limit, so if both arrays
+# (DIAMOND: mapdir/<genes>/diamond/<sample>_1.tsv.gz and _2.tsv.gz)
+# Every array task counts towards the partition's submit limit, so if the arrays
 # would not fit in the queue together they run one after the other.
 map_pids=()
 map_failed=0
+aligner_number=$(wc -w <<< "${aligners}")
 for aligner in ${aligners}; do
     case "$aligner" in
         bwa) step="4A-bwa_array" ;;
         kma) step="4B-kma_array" ;;
+        diamond) step="4C-diamond_array" ;;
     esac
     run "${step}" --array="1-${sample_number}%6" "${moduledir}/${step}.sh" &
     pid=$!
-    if [[ $((2 * sample_number)) -gt "$submit_limit" ]]; then
-        echo "Too many samples to queue BWA and KMA together on '${PART}' - running one aligner at a time"
+    if [[ $((aligner_number * sample_number)) -gt "$submit_limit" ]]; then
+        echo "Too many samples to queue ${aligners} together on '${PART}' - running one aligner at a time"
         wait "$pid" || map_failed=1
     else
         map_pids+=("$pid")
@@ -182,7 +194,7 @@ if [[ "${snp}" == "yes" ]]; then
     run 5B-snp_array --array="1-${sample_number}%6" "${moduledir}/5B-snp_array.sh"
 fi
 
-# Step 6: combine the samples into tables, and compare the two aligners
+# Step 6: combine the samples into tables, and compare the aligners
 # INPUT: countdir   OUTPUT: outdir/<NAME>/
 run 6-merge "${moduledir}/6-merge.sh"
 
