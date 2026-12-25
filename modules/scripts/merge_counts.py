@@ -13,7 +13,7 @@ For each aligner (PREFIX is given with --output):
   PREFIX_<aligner>_SNPconfirmed_*        the same after SNP verification (with --snp)
 And for the database:
   PREFIX_mapping_summary.tsv             read pairs in, read pairs counted and genes found
-  PREFIX_bwa_vs_kma.tsv                  both aligners side by side, per level, name and sample
+  PREFIX_bwa_vs_kma.tsv                  the aligners side by side (with DIAMOND: PREFIX_bwa_vs_kma_vs_diamond.tsv), per level, name and sample
 
 Only the Python standard library is used.
 """
@@ -129,7 +129,8 @@ def main():
             summary.append([s, aligner, str(pairs), str(fragments[s]), "%.4f" % percent, str(len(genes[s]))])
 
         write_counts(prefix, samples, annotation, columns, levels, genes, by_level)
-        if args.frequency_level in levels:
+        # Not for DIAMOND: its coverage files name the best gene, also if a read does not support the genus
+        if args.frequency_level in levels and aligner != "diamond":
             write_frequency(prefix, samples, annotation, levels, args.frequency_level, reads)
         with open(prefix + "_gene_breadth.tsv", "w") as out:
             out.write("\t".join(["gene_id"] + samples) + "\n")
@@ -157,7 +158,7 @@ def main():
         for row in sorted(summary):
             out.write("\t".join(row) + "\n")
     if len(args.aligners) > 1:
-        with open(args.output + "_bwa_vs_kma.tsv", "w") as out:
+        with open(args.output + "_" + "_vs_".join(args.aligners) + ".tsv", "w") as out:
             out.write("\t".join(["level", "name", "sample"] + args.aligners) + "\n")
             order = {level: i for i, level in enumerate(["gene_id", "gene_name"] + levels)}
             for key in sorted(compare, key=lambda k: (order[k[0]], k[1], k[2])):

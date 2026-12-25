@@ -7,20 +7,24 @@ It does the quality control, maps the trimmed reads with **BWA and KMA side by s
 - against **MEGARes**: per gene, group, mechanism, class and type, with SNP verification
 - against **your own genes**: per gene and per taxonomic level, from a FASTA file and a taxonomy file
 
+For your own genes it can also run a **protein search with DIAMOND**, which finds more distant relatives, and give the counts as **copies per 100 genomes**. See [Protein search with DIAMOND](#protein-search-with-diamond).
+
 It uses the same design as [metagenomic_slurm](https://github.com/Peter-Kille/metagenomic_slurm). Its [PIPELINE_GUIDE.md](https://github.com/Peter-Kille/metagenomic_slurm/blob/main/PIPELINE_GUIDE.md) explains the driver job, `run()` and the done markers.
 
 ```mermaid
 flowchart LR
     R["1 rename"] --> Q["2A FastQC<br/>2B fastp<br/>2C FastQC"]
-    R --> D["3A containers<br/>3B check files,<br/>build indexes"]
+    R --> D["3A containers<br/>3B check files,<br/>build indexes<br/>3C proteins"]
     Q --> G(["wait for both"])
     D --> G
     G --> B["4A BWA"]
     G --> K["4B KMA"]
+    G --> P["4C DIAMOND<br/>(with -P)"]
     B --> C["5A count genes and levels"]
     K --> C
+    P --> C
     C --> S["5B SNP verification<br/>(MEGARes)"]
-    S --> M["6 tables, BWA vs KMA<br/>X MultiQC"]
+    S --> M["6 tables, comparison<br/>X MultiQC"]
 ```
 
 ## Quick start
@@ -37,6 +41,10 @@ git clone --depth 1 https://github.com/Microbial-Ecology-Group/AmrPlusPlus_SNP.g
 
 # resistome and your own genes, with the recommended filters, from reads that metagenomic_slurm has already trimmed
 ./deploy.sh -n run1 -p epyc -t /path/to/metagenomic_slurm/work/3B-trim -g genes.fasta -x taxonomy.tsv -i 0.8 -q 0.5
+
+# your own genes, also as proteins, with the four files that GeneAndLineage makes
+./deploy.sh -n run1 -p epyc -t /path/to/trimmed -G -i 0.8 -q 0.5 \
+    -g mygenes.fasta -x mygenes.taxonomy.tsv -P mygenes.faa -L mygenes.lookalikes.faa
 
 # only your own genes, counting close matches only
 ./deploy.sh -n run2 -p epyc -w work_run2 -t /path/to/trimmed -G -g genes.fasta -x taxonomy.tsv -i 0.9 -q 0.8
@@ -83,6 +91,61 @@ amoA_001  d__Bacteria;p__Pseudomonadota;c__Betaproteobacteria;o__Nitrosomonadale
 - **Gaps** are named after the last known rank (`unclassified_Nitrosomonadaceae`), so each level adds up to the same reads. Sequences without a taxonomy line are counted as `unclassified`.
 - **Check** `outdir/<run>/<genes>/<genes>.report.txt`. It lists the levels, unmatched sequences, and identical sequences with different lineages.
 
+## Protein search with DIAMOND
+
+BWA and KMA compare DNA, and miss many genes whose close relatives have not been sequenced. DIAMOND translates each read in all six frames and compares it with proteins, which change more slowly. Add it with two files from [GeneAndLineage](https://github.com/Peter-Kille/GeneAndLineage):
+
+| Option | File | Contents |
+|---|---|---|
+| `-P` | `<name>.faa` | the genes of `-g` as protein, with the same IDs |
+| `-L` | `<name>.lookalikes.faa` | related proteins that are not the gene |
+
+You can add them to a finished run: give the same command with `-P` and `-L`. BWA and KMA are not repeated. `-a "kma diamond"` leaves out BWA.
+
+**A read pair is counted for your gene only if it fits that gene better than any look-alike or rpoB,** at 60% identity or more (`-I`) over at least 30 amino acids. The filters for BWA and KMA (`-S -i -q -f -m`) do not apply to DIAMOND.
+
+The look-alikes matter: in a soil metagenome, far more read pairs fitted a related enzyme best than geosmin synthase. But if a real form of your gene is among the look-alikes, its reads are lost, so check that file first (see the GeneAndLineage README).
+
+This test used simulated reads of geosmin synthase genes whose relatives had been removed from the database:
+
+| Removed from the database | BWA | KMA | DIAMOND |
+|---|---|---|---|
+| the genus | 73% | 60% | 98% |
+| the phylum | 34% | 24% | 94% |
+
+(BWA and KMA with `-i 0.8 -q 0.5`.)
+
+### Copies per genome
+
+`*_diamond_copies_per_genome.tsv` divides the counts by those of rpoB, which has one copy in nearly every bacterial genome:
+
+```text
+copies per genome = (read pairs of the gene / its length) / (read pairs of rpoB / its length)
+```
+
+This corrects for sequencing depth, gene length and genome size, so use this table to compare samples. You don't need to supply anything: `data/rpob/rpob_bacteria.faa` holds 414 rpoB proteins from RefSeq, one for each group of similar sequences, and is always searched together with your genes. In a simulated mixture of 8 genomes, one of which has geosmin synthase, it gave 12.4 copies per 100 genomes (12.5 is right).
+
+| Column | Meaning |
+|---|---|
+| `copies_per_100_genomes` | the abundance |
+| `lowest_95`, `highest_95` | the range that chance alone allows for this number of reads. If the ranges of two samples overlap a lot, do not call them different |
+| `detection_limit` | the abundance at which 3 read pairs are expected. A count of 0 means "rarer than this", not "absent" |
+| `note` | marks samples with too few reads |
+
+The set is for Bacteria. For a gene from Archaea or Fungi, give the matching single-copy protein with `-R`.
+
+### Taxonomic names
+
+A read gets a name at a level only if all genes that fit it about equally well (within 5% of the best score) agree there, **and** its identity is high enough for that level. Otherwise it is counted as `unresolved_<last name>`, so each level still adds up to the same total. The limits are, in percent identity of amino acids:
+
+`phylum:70,class:75,order:85,family:90,genus:95,species:98`
+
+With these limits, 8% of the reads whose genus was not in the database got a (wrong) genus name, against about 95% with BWA or KMA. Of the reads whose genus was in the database, about half got a genus name, and it was nearly always right.
+
+The limits were measured on geosmin synthase. Other genes change faster or slower, so treat them as a starting point, and change them with `-K`. Changing `-I` or `-K` only repeats the counting.
+
+The BWA and KMA tables still name the organism of the best-matching gene, whatever the identity. Use the DIAMOND tables for taxonomy. `*_diamond_gene_counts.tsv` also lists best-matching genes, which does not show that the organism is there.
+
 ## Results
 
 In `outdir/<run>/<database>/`, where the database is `megares` or the name of your FASTA file (change it with `-d`). Every table has one column per sample.
@@ -97,7 +160,9 @@ In `outdir/<run>/<database>/`, where the database is `megares` or the name of yo
 | `*_gene_breadth.tsv` | Fraction of each gene covered by reads |
 | `*_SNPconfirmed_*` | MEGARes counts after SNP verification |
 | `*_analytic_matrix.csv` | Gene counts in the format of the AMR++ Nextflow pipeline |
-| `*_bwa_vs_kma.tsv` | BWA and KMA counts next to each other |
+| `*_bwa_vs_kma.tsv` | BWA and KMA counts next to each other (with DIAMOND: `*_bwa_vs_kma_vs_diamond.tsv`) |
+| `*_diamond_*_counts.tsv` | With `-P`: the same count tables from the protein search |
+| `*_diamond_copies_per_genome.tsv` | With `-P`: copies per 100 genomes, with a 95% range and detection limit |
 | `*_mapping_summary.tsv` | Read pairs after trimming, read pairs counted, genes found. Use it to normalise |
 | `kma_res/` | KMA's own table per sample: identity, coverage and depth per gene |
 
@@ -157,8 +222,8 @@ If you edit a module script, or update the pipeline with `git pull`, delete the 
 
 ## Set-up notes
 
-- **Software.** FastQC, fastp, MultiQC and Apptainer are modules, listed in `config/programs`. BWA, samtools, python and KMA come from two containers. Step 3A looks for them in `/mnt/ecotox/GROUP-smbpk/resources/containers/` (`amrplusplus_4.0.0.sif`, `kma_1.7.2.sif`), and otherwise downloads them once into `singularities/`.
-- **Queue limits.** Every array task counts towards the submit limit: 100 on `epyc_bigram`, 500 on `epyc`. Up to 47 samples on `epyc_bigram`, or 240 on `epyc`, BWA and KMA run side by side; above that they run one after the other. The driver stops with a message if there are more samples than the queue takes (95 and 480).
+- **Software.** FastQC, fastp, MultiQC and Apptainer are modules, listed in `config/programs`. BWA, samtools, python, KMA and DIAMOND come from three containers. Step 3A looks for them in `/mnt/ecotox/GROUP-smbpk/resources/containers/` (`amrplusplus_4.0.0.sif`, `kma_1.7.2.sif`, `diamond_2.2.9.sif`), and otherwise downloads them once into `singularities/`.
+- **Queue limits.** Every array task counts towards the submit limit: 100 on `epyc_bigram`, 500 on `epyc`. Up to 47 samples on `epyc_bigram`, or 240 on `epyc`, BWA and KMA run side by side (with DIAMOND as well: 31 and 160); above that they run one after the other. The driver stops with a message if there are more samples than the queue takes (95 and 480).
 - **Resources** are at the top of each script in `modules/`.
 - **Paths** may not contain spaces, commas or colons.
 - **Host reads** are not removed, the same as the AMR++ `resistome` pipeline.

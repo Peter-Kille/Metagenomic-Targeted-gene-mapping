@@ -15,6 +15,8 @@ rawdir="${pipedir}/raw_data"
 trimmed_input=""            # folder of reads that are already trimmed (skips the QC)
 genes=""                    # FASTA of genes of interest
 taxonomy=""                 # lineage of each sequence in that FASTA
+proteins=""                 # the same genes as protein: adds a DIAMOND search
+lookalikes=""               # related proteins that are not the gene
 dbname=""                   # label for the gene set (default: name of the FASTA file)
 resistome="yes"             # yes = also map to MEGARes
 aligners="bwa kma"
@@ -40,10 +42,19 @@ snp_tool_dir="${pipedir}/tools/AmrPlusPlus_SNP"
 # KMA options, as in AMR++ params.config: -1t1 gives each read pair to one gene
 kma_options="-1t1 -mem_mode"
 
+# DIAMOND search (only with --proteins)
+rpob="${pipedir}/data/rpob/rpob_bacteria.faa"   # single-copy gene, to express counts as copies per genome
+diamond_options="--evalue 1e-5 --masking 0"
+diamond_identity=60         # a counted read has at least this identity (percent of amino acids) ...
+diamond_length=30           # ... over at least this many amino acids
+# Lowest identity for a name at each level. Measured on geosmin synthase: see the README before using other values
+rank_identity="phylum:70,class:75,order:85,family:90,genus:95,species:98"
+
 # Containers: <resources_dir>/containers/<name>.sif is used if it exists, otherwise step 3A downloads them
 resources_dir="/mnt/ecotox/GROUP-smbpk/resources"
 amr_image="docker://enriquedoster/amrplusplus:4.0.0"
 kma_image="docker://quay.io/biocontainers/kma:1.7.2--h118bc1c_0"
+diamond_image="docker://quay.io/biocontainers/diamond:2.2.9--he361c42_0"
 
 # Driver: deploy.sh re-submits itself as a small Slurm job that submits and waits for each stage in turn
 driver_part="epyc_long"     # 1 CPU / 1 GB job; epyc_long allows 7 days (epyc/epyc_bigram cap at 3 days)
@@ -78,11 +89,16 @@ Reads (paired end, .fastq.gz):
 Genes of interest:
   -g, --genes FASTA         Nucleotide FASTA of the genes to count
   -x, --taxonomy FILE       Lineage of each sequence in the FASTA (.tsv or .csv, see README)
+  -P, --proteins FASTA      The same genes as protein, with the same IDs (NAME.faa of GeneAndLineage). Adds a protein
+                            search with DIAMOND, which finds more distant relatives, and copies per genome
+  -L, --lookalikes FASTA    Related proteins that are not the gene (NAME.lookalikes.faa of GeneAndLineage)
+  -R, --rpob FASTA          rpoB proteins, for the copies per genome - default is the set for Bacteria in data/rpob
   -d, --dbname NAME         Label for this gene set in the outputs - default is the FASTA file name
   -G, --genes-only          Do not map to MEGARes, only to the genes of interest
 
 Mapping and counting:
-  -a, --aligners LIST       "bwa kma" (default), bwa or kma
+  -a, --aligners LIST       "bwa kma" (default), bwa or kma. DIAMOND is added with --proteins;
+                            use "kma diamond" to leave out BWA, or diamond for DIAMOND only
   -S, --min-score N         Minimum alignment score, about the number of matching bases - default 30 (0 = off)
   -i, --min-identity N      Minimum identity of the aligned part of a read, 0-1 - default 0 (off)
   -q, --min-query-coverage N  Minimum fraction of the read that aligns, 0-1 - default 0 (off)
@@ -97,6 +113,12 @@ Recommended for your own genes, above all with BWA:  -i 0.8 -q 0.5
   only the counting and the tables are repeated.
   Example: ./deploy.sh -n run1 -p epyc -G -g genes.fasta -x taxonomy.tsv -i 0.8 -q 0.5
 
+DIAMOND has its own limits, because protein identity is not the same as DNA identity (-S, -i, -q, -f and -m do not
+apply to it):
+  -I, --protein-identity N  Minimum identity of the amino acids, in percent - default 60
+  -K, --rank-identity LIST  Lowest identity for a name at each taxonomic level
+                            - default phylum:70,class:75,order:85,family:90,genus:95,species:98
+
 Driver job:
   -D, --driver-partition P  Partition of the driver job - default epyc_long (or use -D epyc -T 3-00:00:00)
   -T, --driver-time T       Walltime of the driver job - default 7-00:00:00
@@ -106,8 +128,8 @@ HELP
   exit 0
 }
 
-PARSED=$(getopt -o n:p:w:r:t:g:x:d:Ga:S:i:q:f:m:s:D:T:Fh \
-    --long name:,partition:,work:,reads:,trimmed:,genes:,taxonomy:,dbname:,genes-only,aligners:,min-score:,min-identity:,min-query-coverage:,min-gene-fraction:,min-mapq:,snp:,driver-partition:,driver-time:,foreground,help \
+PARSED=$(getopt -o n:p:w:r:t:g:x:P:L:R:I:K:d:Ga:S:i:q:f:m:s:D:T:Fh \
+    --long name:,partition:,work:,reads:,trimmed:,genes:,taxonomy:,proteins:,lookalikes:,rpob:,protein-identity:,rank-identity:,dbname:,genes-only,aligners:,min-score:,min-identity:,min-query-coverage:,min-gene-fraction:,min-mapq:,snp:,driver-partition:,driver-time:,foreground,help \
     -- "$@") || { echo "Failed to parse options. Use --help for usage." >&2; exit 1; }
 eval set -- "$PARSED"
 
@@ -120,6 +142,11 @@ while true; do
     -t|--trimmed) trimmed_input="$2"; shift 2 ;;
     -g|--genes) genes="$2"; shift 2 ;;
     -x|--taxonomy) taxonomy="$2"; shift 2 ;;
+    -P|--proteins) proteins="$2"; shift 2 ;;
+    -L|--lookalikes) lookalikes="$2"; shift 2 ;;
+    -R|--rpob) rpob="$2"; shift 2 ;;
+    -I|--protein-identity) diamond_identity="$2"; shift 2 ;;
+    -K|--rank-identity) rank_identity="${2// /}"; shift 2 ;;
     -d|--dbname) dbname="$2"; shift 2 ;;
     -G|--genes-only) resistome="no"; shift ;;
     -a|--aligners) aligners="$2"; shift 2 ;;
@@ -152,11 +179,12 @@ done
 [[ "$min_mapq" =~ ^[0-9]+$ ]] || fail "--min-mapq must be a whole number"
 
 aligners="${aligners//,/ }"
+[[ -n "$proteins" && "$aligners" != *diamond* ]] && aligners="${aligners} diamond"
 [[ -n "${aligners// /}" ]] || fail "--aligners is empty"
 for a in ${aligners}; do
-  [[ "$a" == "bwa" || "$a" == "kma" ]] || fail "unknown aligner '$a' (use bwa, kma or \"bwa kma\")"
+  [[ "$a" == "bwa" || "$a" == "kma" || "$a" == "diamond" ]] || fail "unknown aligner '$a' (use bwa, kma, diamond)"
 done
-[[ "$aligners" == *bwa*bwa* || "$aligners" == *kma*kma* ]] && fail "--aligners names the same aligner twice"
+[[ "$aligners" == *bwa*bwa* || "$aligners" == *kma*kma* || "$aligners" == *diamond*diamond* ]] && fail "--aligners names the same aligner twice"
 
 # Turn a path into a full path, so it works on every node. Fails if it does not exist.
 full_path() { [[ -e "$1" ]] || fail "$2 not found: $1"; readlink -f "$1"; }
@@ -193,6 +221,24 @@ else
   [[ "$resistome" == "yes" ]] || fail "--genes-only needs a --genes FASTA"
 fi
 
+# DIAMOND searches the genes of interest only, and needs them as protein
+if [[ "$aligners" == *diamond* ]]; then
+  [[ -n "$proteins" ]] || fail "DIAMOND needs the genes as protein (--proteins)"
+  [[ -n "$genes" ]] || fail "--proteins needs a --genes FASTA with the same genes"
+  [[ "$resistome" == "no" || "$aligners" == *bwa* || "$aligners" == *kma* ]] || fail "DIAMOND does not search MEGARes: add --genes-only, or bwa or kma"
+  proteins="$(full_path "$proteins" "--proteins file")" || exit 1
+  rpob="$(full_path "$rpob" "--rpob file")" || exit 1
+  if [[ -n "$lookalikes" ]]; then
+    lookalikes="$(full_path "$lookalikes" "--lookalikes file")" || exit 1
+  else
+    echo "WARNING: no --lookalikes file, so reads of related genes can be counted as your genes"
+  fi
+  [[ "$diamond_identity" =~ ^([1-9][0-9]?|100)$ ]] || fail "--protein-identity must be a percentage, e.g. 60"
+  [[ "$rank_identity" =~ ^([a-z_0-9]+:[0-9]+(,[a-z_0-9]+:[0-9]+)*)?$ ]] || fail "--rank-identity must look like family:90,genus:95"
+elif [[ -n "$lookalikes" ]]; then
+  fail "--lookalikes needs --proteins"
+fi
+
 # SNP verification needs the Microbial-Ecology-Group version of the tool (it knows OUTPUT_PREFIX)
 case "$snp" in auto|yes|no) ;; *) fail "--snp must be auto, yes or no" ;; esac
 if [[ "$resistome" == "no" ]]; then
@@ -211,7 +257,7 @@ elif [[ "$snp" != "no" ]]; then
 fi
 
 mkdir -p "$workdir" && workdir="$(cd "$workdir" && pwd -P)" || fail "cannot create the work folder $workdir"
-for p in "$pipedir" "$workdir" "$rawdir" "$trimmed_input" "$genes" "$taxonomy"; do
+for p in "$pipedir" "$workdir" "$rawdir" "$trimmed_input" "$genes" "$taxonomy" "$proteins" "$lookalikes" "$rpob"; do
   [[ "$p" == *[[:space:],:]* ]] && fail "paths may not contain spaces, commas or colons: $p"
 done
 
@@ -225,6 +271,16 @@ esac
 
 # Options of the counting step
 count_options="--min-identity ${min_identity} --min-query-coverage ${min_query_coverage} --min-gene-fraction ${min_gene_fraction} --min-mapq ${min_mapq} --min-score ${min_score}"
+
+diamond_count_options="--min-identity ${diamond_identity} --min-length ${diamond_length} --rank-identity ${rank_identity}"
+
+# Everything that decides what DIAMOND searches (used by deploy.sh to notice changes)
+protein_settings() {
+  echo "diamond: ${diamond_options}"
+  for file in "$proteins" "$lookalikes" "$rpob"; do
+    if [[ -n "$file" ]]; then md5sum < "$file"; else echo "none"; fi
+  done
+}
 
 # Everything that decides what the databases contain (used by deploy.sh to notice changes)
 database_settings() {
@@ -242,10 +298,15 @@ echo "Databases: ${db_list}"
 echo "Genes of interest: ${genes:-none}"
 echo "Taxonomy: ${taxonomy:-none}"
 echo "Aligners: ${aligners}"
+if [[ "$aligners" == *diamond* ]]; then
+  echo "Proteins: ${proteins} | look-alikes: ${lookalikes:-none} | rpoB: ${rpob}"
+  echo "DIAMOND limits: ${diamond_count_options}"
+fi
 echo "Filters: ${count_options}"
 echo "SNP verification: ${snp}"
 
 export NAME PART workdir rawdir trimmed_input genes taxonomy dbname db_list
+export proteins lookalikes rpob diamond_options diamond_count_options diamond_image
 export aligners kma_options count_options snp snp_tool_dir
 export megares_fasta megares_annotation megares_levels
 export resources_dir amr_image kma_image

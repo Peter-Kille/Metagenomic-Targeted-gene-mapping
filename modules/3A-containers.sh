@@ -5,7 +5,7 @@
 #SBATCH --mem=32000            # in megabytes, unless unit explicitly stated
 #SBATCH --time=06:00:00        # walltime limit
 
-# Step 3A: get the containers with bwa, samtools, python and kma
+# Step 3A: get the containers with bwa, samtools, python, kma and diamond
 
 echo "hostname=$(hostname)"
 echo "SLURM_JOB_ID=${SLURM_JOB_ID}"
@@ -44,10 +44,17 @@ if [[ "${aligners}" == *kma* ]]; then
     get_container "${kma_sif}" "${kma_image}" || exit 1
 fi
 
+if [[ "${aligners}" == *diamond* ]]; then
+    get_container "${diamond_sif}" "${diamond_image}" || exit 1
+fi
+
 # Check that they work, and record the versions in the log
 source "${scriptdir}/containers.sh"
 amr samtools --version | head -n 1
 amr python3 -c 'import pysam; print("pysam", pysam.__version__)' || exit 1
 if [[ "${aligners}" == *kma* ]]; then
     kma_run kma -v || exit 1
+fi
+if [[ "${aligners}" == *diamond* ]]; then
+    diamond_run diamond version || exit 1
 fi
